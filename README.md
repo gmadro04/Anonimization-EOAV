@@ -14,10 +14,10 @@ Usa `opencv-python`, no `opencv-python-headless`, porque el visor necesita venta
 
 Para subir resultados a Hugging Face, inicia sesión una sola vez con `hf auth login` (en versiones antiguas, `huggingface-cli login`) o define la variable `HF_TOKEN`.
 
-## Uso rápido (interfaz gráfica)
+## Uso de la aplicación (interfaz gráfica)
 
 ```
-python revision_manual_eodav.py
+py revision_manual_eodav.py
 ```
 
 1. Elige la carpeta del repositorio **EOD-AV** (la que contiene `sessions/`) y escribe tu nombre de revisor.
@@ -48,7 +48,7 @@ python revision_manual_eodav.py
 
 El visor registra qué frames viste. Si intentas marcar "No requiere" habiendo visto menos del 95 % del video, pide una confirmación adicional.
 
-## Cómo se modifica el video (render quirúrgico)
+## Cómo se modifica el video (render del video)
 
 El MP4 automático es MPEG-4 Part 2 (`mp4v`) escrito por OpenCV, con un keyframe cada 12 frames (1 s).
 
@@ -72,7 +72,7 @@ Desde la v1.0.2, los bloques también se codifican con un solo hilo. Con varios 
 La v1.0.0 reiniciaba ese reloj en cada bloque recodificado, y la v1.0.0 y la v1.0.1 insertaban marcadores de resincronización. Ambos problemas producían cortes o saltos al reproducir. Para repararlos usa el botón **Diagnosticar renders** (responde "Sí" para reparar), o desde la línea de comandos:
 
 ```
-python revision_manual_eodav.py diagnosticar --repo RUTA/EOD-AV --reparar --revisor gabriel
+python revision_manual_eodav.py diagnosticar --repo RUTA/EOD-AV --reparar --revisor tu-nombre
 ```
 
 - Si el video tiene respaldo, se vuelve a renderizar desde el original con todas sus cajas.
@@ -90,10 +90,10 @@ Estados posibles: **Pendiente**, **En progreso**, **Cajas sin aplicar**, **Anoni
 ```
 python revision_manual_eodav.py estado --repo RUTA/EOD-AV
 python revision_manual_eodav.py descargar --repo RUTA/EOD-AV --sesion eodav_20260909_163412 --segmento 001
-python revision_manual_eodav.py revisar --video .../videos/arena_camera_node_enp6s0_image.mp4 --revisor gabriel
-python revision_manual_eodav.py renderizar --video .../videos/arena_camera_node_enp6s0_image.mp4 --revisor gabriel
-python revision_manual_eodav.py no-requiere --video .../videos/arena_camera_node_enp7s0_image.mp4 --revisor gabriel
-python revision_manual_eodav.py subir --repo RUTA/EOD-AV --sesion ... --segmento ... --revisor gabriel        (simulación)
+python revision_manual_eodav.py revisar --video .../videos/arena_camera_node_enp6s0_image.mp4 --revisor tu-nombre
+python revision_manual_eodav.py renderizar --video .../videos/arena_camera_node_enp6s0_image.mp4 --revisor tu-nombre
+python revision_manual_eodav.py no-requiere --video .../videos/arena_camera_node_enp7s0_image.mp4 --revisor tu-nombre
+python revision_manual_eodav.py subir --repo RUTA/EOD-AV --sesion ... --segmento ... --revisor tu-nombre        (simulación)
 python revision_manual_eodav.py subir ... --si [--pr]                                                        (sube de verdad)
 python revision_manual_eodav.py liberar --repo RUTA/EOD-AV --sesion ... --segmento ... --si
 ```
