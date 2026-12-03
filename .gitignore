@@ -1,0 +1,17 @@
+# Datos del dataset: nunca versionar en este repositorio de codigo
+EOD-AV/
+*.mp4
+*.mcap
+*.yuv
+.respaldo_manual/
+.cache/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Credenciales
+.env
+hf_token*

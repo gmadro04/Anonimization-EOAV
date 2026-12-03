@@ -12,7 +12,7 @@
 
 Usa `opencv-python`, no `opencv-python-headless`, porque el visor necesita ventanas.
 
-Para subir resultados a Hugging Face, inicia sesión una sola vez con `hf auth login` (en versiones antiguas, `huggingface-cli login`) o define la variable `HF_TOKEN`.
+Para subir resultados a Hugging Face necesitas una sesión iniciada (ver [Sesión de Hugging Face](#sesión-de-hugging-face)).
 
 ## Uso de la aplicación (interfaz gráfica)
 
@@ -78,6 +78,18 @@ python revision_manual_eodav.py diagnosticar --repo RUTA/EOD-AV --reparar --revi
 - Si el video tiene respaldo, se vuelve a renderizar desde el original con todas sus cajas.
 - Si no tiene respaldo, solo se recodifican los bloques afectados, sin volver a aplicar el blur.
 
+## Sesión de Hugging Face
+
+Descargar no requiere sesión, porque el dataset es público. **Subir sí la requiere.**
+
+1. Crea un token en <https://huggingface.co/settings/tokens> de tipo **Write**. Un token *Read* no permite subir.
+2. En la herramienta, pulsa **Cuenta HF**, pega el token y pulsa **Iniciar sesión**. También puedes hacerlo en la terminal con `py revision_manual_eodav.py cuenta --login` o con `hf auth login`. El token se guarda con el mecanismo estándar de `huggingface_hub` (`~/.cache/huggingface/token`), no en la herramienta ni en este repositorio.
+3. **Cuenta HF** muestra con qué usuario iniciaste sesión y qué rol tienes en la organización `EOD-AV`:
+   - **admin / write**: puedes subir directamente a la rama `development`, o abrir un Pull Request si lo prefieres.
+   - **Sin rol de escritura** (no eres miembro, o eres *contributor* o *read*): la subida se envía automáticamente como **Pull Request** contra `development`, y un administrador de `EOD-AV` debe aprobarla. Si vas a subir con frecuencia, pide rol *write* en la organización.
+
+Antes de enviar los ~3 GB de un segmento, la herramienta comprueba la sesión y los permisos. Si algo falla, no empieza la subida y explica el motivo: token inválido, token de solo lectura, sin permisos o rama inexistente.
+
 ## Registro y auditoría
 
 - `annotations/<camara>.manual_anon.json` (una por video): cajas con su origen (manual, interpolada o copiada), estado, revisor, frames vistos, `log_time_ns` de cada frame (sacado del JSON de detecciones, para cruzarlo con el MCAP) y el reporte del render (bloques recodificados, tamaños y SHA-256 antes y después).
@@ -88,6 +100,7 @@ Estados posibles: **Pendiente**, **En progreso**, **Cajas sin aplicar**, **Anoni
 ## Uso por línea de comandos
 
 ```
+python revision_manual_eodav.py cuenta [--login | --logout]
 python revision_manual_eodav.py estado --repo RUTA/EOD-AV
 python revision_manual_eodav.py descargar --repo RUTA/EOD-AV --sesion eodav_20260909_163412 --segmento 001
 python revision_manual_eodav.py revisar --video .../videos/arena_camera_node_enp6s0_image.mp4 --revisor tu-nombre

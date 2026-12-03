@@ -51,7 +51,7 @@ from collections import Counter, OrderedDict
 from fractions import Fraction
 from pathlib import Path
 
-TOOL_VERSION = "1.0.2"
+TOOL_VERSION = "1.1.0"
 REPO_ID_DEFAULT = "EOD-AV/EOD-AV"
 REVISION_DEFAULT = "development"
 SIDECAR_FORMAT = "eodav-manual-anonymization-v2"
@@ -1561,6 +1561,96 @@ def upload_plan(repo: Path, session: str, segment: str, reviewer: str) -> list[t
     return plan
 
 
+HF_LOGIN_HELP = ("Inicia sesion con el boton 'Cuenta HF' de la herramienta, o en la terminal "
+                 "con:  hf auth login   (versiones antiguas: huggingface-cli login). "
+                 "Crea el token en https://huggingface.co/settings/tokens con permiso 'Write'.")
+
+
+def hf_account_status(repo_id: str) -> dict:
+    """Comprueba la sesion de Hugging Face y los permisos sobre el dataset.
+
+    Devuelve: logged, user, token_role, org_role, can_push (True/False/None=desconocido),
+    can_pr y un mensaje en espanol.
+    """
+    try:
+        from huggingface_hub import HfApi
+    except ImportError as exc:
+        raise EodavError("Falta huggingface_hub: python -m pip install huggingface_hub") from exc
+    st = {"logged": False, "user": None, "token_role": None, "org_role": None,
+          "can_push": False, "can_pr": False, "msg": ""}
+    try:
+        who = HfApi().whoami()
+    except Exception as exc:  # sin token, token invalido o expirado
+        text = str(exc)
+        st["msg"] = ("No hay una sesion valida de Hugging Face"
+                     + (" (el token guardado es invalido o expiro)" if "401" in text else "")
+                     + ". " + HF_LOGIN_HELP)
+        return st
+    namespace = repo_id.split("/")[0]
+    st["logged"], st["user"] = True, who.get("name")
+    token = (who.get("auth") or {}).get("accessToken") or {}
+    st["token_role"] = token.get("role")
+    for org in who.get("orgs") or []:
+        if org.get("name") == namespace:
+            st["org_role"] = org.get("roleInOrg")
+    if st["token_role"] == "read":
+        st["msg"] = (f"Sesion iniciada como '{st['user']}', pero el token es de SOLO LECTURA: "
+                     "no permite subir. Crea un token 'Write' e inicia sesion de nuevo.")
+        return st
+    st["can_pr"] = True
+    if st["user"] == namespace or st["org_role"] in ("admin", "write"):
+        st["can_push"] = True
+        st["msg"] = (f"Sesion: {st['user']} | rol en {namespace}: {st['org_role'] or 'propietario'}"
+                     " | puede subir directamente a la rama.")
+    elif st["token_role"] == "fineGrained":
+        st["can_push"] = None
+        st["msg"] = (f"Sesion: {st['user']} | token de permisos detallados (fine-grained): "
+                     f"la subida directa depende de lo configurado en el token.")
+    else:
+        st["msg"] = (f"Sesion: {st['user']} | rol en {namespace}: "
+                     f"{st['org_role'] or 'no es miembro'}. No tiene permiso de escritura: "
+                     "la subida se enviara como Pull Request para que un administrador la "
+                     f"apruebe (o pide que te den rol 'write' en la organizacion {namespace}).")
+    return st
+
+
+def hf_login(token: str) -> dict:
+    """Guarda el token con el mecanismo estandar de huggingface_hub y lo valida."""
+    try:
+        from huggingface_hub import login
+    except ImportError as exc:
+        raise EodavError("Falta huggingface_hub: python -m pip install huggingface_hub") from exc
+    token = (token or "").strip()
+    if not token.startswith("hf_"):
+        raise EodavError("El token de Hugging Face debe empezar por 'hf_'.")
+    try:
+        login(token=token, add_to_git_credential=False)
+    except Exception as exc:
+        raise EodavError(f"Hugging Face rechazo el token: {exc}") from exc
+
+
+def hf_logout() -> None:
+    try:
+        from huggingface_hub import logout
+        logout()
+    except Exception:
+        pass
+
+
+def _hf_error_message(exc: Exception, repo_id: str, revision: str) -> str:
+    text = str(exc)
+    code = getattr(getattr(exc, "response", None), "status_code", None)
+    if code == 401 or "401" in text:
+        return "Hugging Face rechazo la autenticacion (401). " + HF_LOGIN_HELP
+    if code == 403 or "403" in text:
+        return (f"Sin permiso de escritura en {repo_id} (403). Vuelve a intentarlo como Pull "
+                f"Request o pide rol 'write' en la organizacion.")
+    if code == 404 or "404" in text:
+        return (f"No se encontro {repo_id} o la rama '{revision}' (404). Revisa el nombre del "
+                "dataset y de la rama; si el dataset es privado, tambien la sesion.")
+    return f"Error de Hugging Face: {text[-800:]}"
+
+
 def upload_segment(repo: Path, session: str, segment: str, reviewer: str, repo_id: str,
                    revision: str, create_pr: bool = False, log=print) -> None:
     try:
@@ -1570,14 +1660,30 @@ def upload_segment(repo: Path, session: str, segment: str, reviewer: str, repo_i
     plan = upload_plan(repo, session, segment, reviewer)
     if not plan:
         raise EodavError("No hay videos cerrados (anonimizado / no requiere) en este segmento.")
+    # Comprobacion previa: no empezar a subir GB si la sesion o los permisos fallan
+    st = hf_account_status(repo_id)
+    log(st["msg"])
+    if not st["logged"] or not st["can_pr"]:
+        raise EodavError("Subida cancelada: " + st["msg"])
+    if st["can_push"] is False and not create_pr:
+        create_pr = True
+        log("  -> se creara un Pull Request en lugar de un commit directo.")
     ops = [CommitOperationAdd(path_in_repo=rel, path_or_fileobj=str(p)) for p, rel in plan]
+    total = 0
     for p, rel in plan:
+        total += p.stat().st_size
         log(f"  + {rel} ({human_size(p.stat().st_size)})")
-    info = HfApi().create_commit(
-        repo_id=repo_id, repo_type="dataset", revision=revision, operations=ops,
-        create_pr=create_pr,
-        commit_message=f"Revision manual de anonimizacion: {session}/{segment} ({reviewer})")
-    log(f"[OK] Subido: {getattr(info, 'commit_url', info)}")
+    log(f"Subiendo {human_size(total)} a {repo_id}@{revision}"
+        f"{' (Pull Request)' if create_pr else ''}. Puede tardar varios minutos...")
+    try:
+        info = HfApi().create_commit(
+            repo_id=repo_id, repo_type="dataset", revision=revision, operations=ops,
+            create_pr=create_pr,
+            commit_message=f"Revision manual de anonimizacion: {session}/{segment} ({reviewer})")
+    except Exception as exc:
+        raise EodavError(_hf_error_message(exc, repo_id, revision)) from exc
+    url = getattr(info, "pr_url", None) or getattr(info, "commit_url", info)
+    log(f"[OK] {'Pull Request creado' if create_pr else 'Subido'}: {url}")
 
 
 def free_segment(repo: Path, session: str, segment: str, log=print) -> None:
@@ -1651,6 +1757,7 @@ def run_gui() -> None:
                 ("Renderizar", self.render),
                 ("Marcar 'No requiere'", self.no_requiere),
                 ("Diagnosticar renders", self.diagnose),
+                ("Cuenta HF", self.account),
                 ("Subir segmento a HF", self.upload),
                 ("Liberar espacio", self.free),
                 ("Abrir carpeta", self.open_folder),
@@ -1949,6 +2056,58 @@ def run_gui() -> None:
                 args += ["--reparar", "--revisor", rev]
             self.run_subprocess(args, "Diagnosticando renders")
 
+        def account(self, after_login=None) -> None:
+            rid = self.v_repo_id.get().strip() or REPO_ID_DEFAULT
+            try:
+                st = hf_account_status(rid)
+            except EodavError as exc:
+                messagebox.showerror("Cuenta HF", str(exc))
+                return
+            win = tk.Toplevel(self)
+            win.title("Cuenta de Hugging Face")
+            win.transient(self)
+            win.resizable(False, False)
+            frm = ttk.Frame(win, padding=12)
+            frm.pack(fill="both", expand=True)
+            ttk.Label(frm, text=st["msg"], wraplength=460, justify="left").pack(anchor="w")
+            ttk.Separator(frm).pack(fill="x", pady=8)
+            ttk.Label(frm, text="Token de acceso (hf_..., permiso 'Write'):").pack(anchor="w")
+            v_tok = tk.StringVar()
+            ent = ttk.Entry(frm, textvariable=v_tok, show="*", width=56)
+            ent.pack(anchor="w", pady=4)
+            ent.focus_set()
+            ttk.Label(frm, text="Se guarda con el mecanismo estandar de huggingface_hub "
+                      "(carpeta ~/.cache/huggingface), no en esta herramienta.",
+                      wraplength=460, foreground="#666").pack(anchor="w")
+            btns = ttk.Frame(frm)
+            btns.pack(fill="x", pady=(10, 0))
+
+            def do_login():
+                try:
+                    hf_login(v_tok.get())
+                    new = hf_account_status(rid)
+                except EodavError as exc:
+                    messagebox.showerror("Cuenta HF", str(exc), parent=win)
+                    return
+                v_tok.set("")
+                win.destroy()
+                self.log(f"[HF] {new['msg']}")
+                messagebox.showinfo("Cuenta HF", new["msg"])
+                if after_login and new["logged"] and new["can_pr"]:
+                    after_login()
+
+            def do_logout():
+                hf_logout()
+                win.destroy()
+                self.log("[HF] Sesion cerrada.")
+
+            ttk.Button(btns, text="Iniciar sesion", command=do_login).pack(side="left")
+            if st["logged"]:
+                ttk.Button(btns, text="Cerrar sesion", command=do_logout).pack(side="left",
+                                                                              padx=6)
+            ttk.Button(btns, text="Cancelar", command=win.destroy).pack(side="right")
+            ent.bind("<Return>", lambda e: do_login())
+
         def upload(self) -> None:
             repo, seg = self.repo(), self.sel_segment()
             rev = self.reviewer() if seg else None
@@ -1958,15 +2117,32 @@ def run_gui() -> None:
             if not plan:
                 messagebox.showinfo("Subir", "No hay camaras cerradas en este segmento.")
                 return
-            listing = "\n".join(f"  {rel}  ({human_size(p.stat().st_size)})" for p, rel in plan)
             rid, branch = self.v_repo_id.get(), self.v_branch.get()
-            if not messagebox.askyesno(
-                    "Confirmar subida",
-                    f"Se subira a {rid} (rama {branch}) en un solo commit:\n\n{listing}\n\n"
-                    "Requiere haber iniciado sesion (hf auth login o HF_TOKEN). Continuar?"):
+            try:
+                st = hf_account_status(rid)
+            except EodavError as exc:
+                messagebox.showerror("Subir", str(exc))
                 return
-            pr = messagebox.askyesno("Pull request", "Crear como Pull Request en lugar de "
-                                     "commit directo?")
+            if not st["logged"] or not st["can_pr"]:
+                messagebox.showwarning("Subir", st["msg"])
+                self.account(after_login=self.upload)
+                return
+            listing = "\n".join(f"  {rel}  ({human_size(p.stat().st_size)})" for p, rel in plan)
+            if st["can_push"] is False:
+                if not messagebox.askyesno(
+                        "Confirmar Pull Request",
+                        f"{st['msg']}\n\nSe abrira un Pull Request en {rid} (rama {branch}) "
+                        f"con:\n\n{listing}\n\nContinuar?"):
+                    return
+                pr = True
+            else:
+                if not messagebox.askyesno(
+                        "Confirmar subida",
+                        f"{st['msg']}\n\nSe subira a {rid} (rama {branch}) en un solo "
+                        f"commit:\n\n{listing}\n\nContinuar?"):
+                    return
+                pr = messagebox.askyesno("Pull request", "Crear como Pull Request en lugar "
+                                         "de commit directo?")
             self.run_inprocess(lambda log: upload_segment(repo, seg[0], seg[1], rev, rid,
                                                           branch, pr, log),
                                f"Subiendo {seg[0]}/{seg[1]}")
@@ -2084,6 +2260,11 @@ def main() -> int:
     dg.add_argument("--reparar", action="store_true", help="Re-renderizar los afectados")
     dg.add_argument("--revisor", default=cfg.get("revisor") or "")
 
+    cu = sub.add_parser("cuenta", help="Ver o iniciar la sesion de Hugging Face")
+    cu.add_argument("--repo-id", default=cfg.get("repo_id", REPO_ID_DEFAULT))
+    cu.add_argument("--login", action="store_true", help="Pedir un token e iniciar sesion")
+    cu.add_argument("--logout", action="store_true", help="Cerrar la sesion")
+
     e = sub.add_parser("estado", help="Estado del repositorio local")
     e.add_argument("--repo", type=Path, default=Path(cfg.get("repo") or "."))
 
@@ -2124,6 +2305,14 @@ def main() -> int:
                 if args.reparar:
                     print(f"\n=== Reparando {video.name} ===")
                     render_video(video, reviewer=args.revisor or None)
+        elif args.cmd == "cuenta":
+            if args.logout:
+                hf_logout()
+                print("Sesion cerrada.")
+            if args.login:
+                import getpass
+                hf_login(getpass.getpass("Token de Hugging Face (no se muestra): "))
+            print(hf_account_status(args.repo_id)["msg"])
         elif args.cmd == "estado":
             print_status(args.repo)
         elif args.cmd == "descargar":
