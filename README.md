@@ -2,6 +2,8 @@
 
 `revision_manual_eodav.py` sirve para revisar los MP4 que ya pasaron por la anonimización automática (`procesamientoMCAP.py`). Permite marcar los rostros y las placas que el modelo no detectó y aplicarles **el mismo blur gaussiano** del script automático. El video corregido conserva su nombre y sus características originales. Funciona en **Windows y Ubuntu**.
 
+Video demostrativo de la aplicación: https://drive.google.com/file/d/1NjjY0uSk0ZbYRlZsvfV6YvT8K3Qkpsha/view?usp=sharing
+
 ## Instalación
 
 | | Windows | Ubuntu |
